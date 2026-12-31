@@ -175,10 +175,18 @@ def enqueue_due(at: datetime, max_occurrences: int = 500) -> List[Dict[str, Any]
             "SELECT * FROM schedules WHERE enabled = 1 AND next_run_at <= ? ORDER BY next_run_at, id",
             (encode_time(at),),
         ).fetchall()
-        for schedule in schedules:
-            next_run = decode_time(schedule["next_run_at"])
-            interval = timedelta(minutes=schedule["every_minutes"])
-            while next_run <= at and processed < max_occurrences:
+        states = [
+            [schedule, decode_time(schedule["next_run_at"]), timedelta(minutes=schedule["every_minutes"])]
+            for schedule in schedules
+        ]
+        while processed < max_occurrences:
+            progressed = False
+            for state in states:
+                if processed >= max_occurrences:
+                    break
+                schedule, next_run, interval = state
+                if next_run > at:
+                    continue
                 run_id = str(uuid.uuid4())
                 cursor = connection.execute(
                     """INSERT INTO runs (id, schedule_id, occurrence_at, prompt, status)
@@ -194,14 +202,16 @@ def enqueue_due(at: datetime, max_occurrences: int = 500) -> List[Dict[str, Any]
                 if cursor.rowcount:
                     row = connection.execute("SELECT * FROM runs WHERE id = ?", (run_id,)).fetchone()
                     created.append(run_payload(row))
-                next_run += interval
+                state[1] = next_run + interval
                 processed += 1
+                progressed = True
+            if not progressed:
+                break
+        for schedule, next_run, _ in states:
             connection.execute(
                 "UPDATE schedules SET next_run_at = ? WHERE id = ?",
                 (encode_time(next_run), schedule["id"]),
             )
-            if processed >= max_occurrences:
-                break
         connection.commit()
         return created
     except Exception:
